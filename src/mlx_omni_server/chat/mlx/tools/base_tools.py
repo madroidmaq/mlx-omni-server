@@ -122,6 +122,25 @@ def extract_tools(text: str) -> Optional[List[ToolCall]]:
     for m in _TOOL_CALL_BLOCK_RE.finditer(text):
         saw_tool_call_block = True
         raw = (m.group(1) or "").strip()
+        # A separate function tag makes the entire object arguments, even
+        # when an argument is itself called "name" or "arguments".
+        if raw.startswith("<function>"):
+            name, end, body = raw[len("<function>") :].partition("</function>")
+            name = name.strip()
+            if not end or not name or "<" in name or ">" in name:
+                continue
+            try:
+                args = json.loads(body)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(args, dict):
+                results.append(
+                    ToolCall(
+                        id=f"call_{uuid.uuid4().hex[:8]}", name=name, arguments=args
+                    )
+                )
+            continue
+
         tool_json = _extract_balanced_json_object(raw) or raw
         tool_call = _parse_tool_json_object(tool_json)
         if tool_call:

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from ....utils.logger import logger
 from ..core_types import ToolCall
-from .base_tools import BaseToolParser, extract_tools
+from .base_tools import _TOOL_CALL_BLOCK_RE, BaseToolParser, extract_tools
 
 
 class Qwen3MoeToolParser(BaseToolParser):
@@ -141,6 +141,22 @@ class Qwen3MoeToolParser(BaseToolParser):
                 logger.debug("parse_tools: text doesn't match strict format")
                 return None
 
+            # Keep explicit JSON blocks out of the XML fallback, even if
+            # decoding fails. Gaps may contain calls missing <tool_call>.
+            if "<function>" in text:
+                blocks = list(_TOOL_CALL_BLOCK_RE.finditer(text))
+                if any(b.group(1).startswith("<function>") for b in blocks):
+                    calls: List[ToolCall] = []
+                    start = 0
+                    for block in blocks:
+                        if block.group(1).startswith("<function="):
+                            continue
+                        calls.extend(self._parse_xml_tools(text[start : block.start()]))
+                        calls.extend(extract_tools(block.group()) or [])
+                        start = block.end()
+                    calls.extend(self._parse_xml_tools(text[start:]))
+                    return calls or None
+
             # First: prefer <tool_call>{"name":...,"arguments":...}</tool_call> JSON blocks.
             # Qwen3 models frequently emit the HuggingFace unified format, not <function=...> tags.
             parsed = extract_tools(text)
@@ -150,59 +166,58 @@ class Qwen3MoeToolParser(BaseToolParser):
                 )
                 return parsed
 
-            tool_calls: List[ToolCall] = []
-
-            # Fallback: match <function=name>...</function> style tool calls
-            # Handles both <tool_call><function=name>...</function></tool_call>
-            # and malformed <function=name>...</function></tool_call>
-            pattern = r"<function=([^>]+)>(.*?)(?:</function>|</tool_call>)"
-
-            # Check if text contains tool_call markers
-            if "<tool_call>" in text or "<function=" in text:
-                logger.debug(
-                    "parse_tools: detected potential tool call markers in text"
-                )
-            else:
-                logger.debug("parse_tools: no tool call markers found")
-
-            matches = re.finditer(pattern, text, re.DOTALL)
-
-            for match in matches:
-                function_name = match.group(1).strip()
-                function_content = match.group(2)
-                logger.debug(
-                    f"parse_tools: found function match - name='{function_name}'"
-                )
-
-                if not function_name:
-                    continue
-
-                # Extract parameters from the function content
-                arguments = self._extract_parameters(function_content, function_name)
-                logger.debug(
-                    f"parse_tools: extracted arguments for {function_name}: {arguments}"
-                )
-
-                # Create ToolCall object
-                tool_call = ToolCall(
-                    id=f"call_{uuid.uuid4().hex[:8]}",
-                    name=function_name,
-                    arguments=arguments,
-                )
-                tool_calls.append(tool_call)
-
-            if tool_calls:
-                logger.debug(
-                    f"parse_tools: successfully parsed {len(tool_calls)} tool call(s)"
-                )
-            else:
-                logger.debug("parse_tools: no tool calls extracted from text")
+            return self._parse_xml_tools(text) or None
 
         except Exception as e:
             logger.error(f"Error parsing Qwen3 MoE tool calls: {e}")
             return None
+
+    def _parse_xml_tools(self, text: str) -> List[ToolCall]:
+        tool_calls: List[ToolCall] = []
+
+        # Fallback: match <function=name>...</function> style tool calls
+        # Handles both <tool_call><function=name>...</function></tool_call>
+        # and malformed <function=name>...</function></tool_call>
+        pattern = r"<function=([^>]+)>(.*?)(?:</function>|</tool_call>)"
+
+        # Check if text contains tool_call markers
+        if "<tool_call>" in text or "<function=" in text:
+            logger.debug("parse_tools: detected potential tool call markers in text")
         else:
-            return tool_calls or None
+            logger.debug("parse_tools: no tool call markers found")
+
+        matches = re.finditer(pattern, text, re.DOTALL)
+
+        for match in matches:
+            function_name = match.group(1).strip()
+            function_content = match.group(2)
+            logger.debug(f"parse_tools: found function match - name='{function_name}'")
+
+            if not function_name:
+                continue
+
+            # Extract parameters from the function content
+            arguments = self._extract_parameters(function_content, function_name)
+            logger.debug(
+                f"parse_tools: extracted arguments for {function_name}: {arguments}"
+            )
+
+            # Create ToolCall object
+            tool_call = ToolCall(
+                id=f"call_{uuid.uuid4().hex[:8]}",
+                name=function_name,
+                arguments=arguments,
+            )
+            tool_calls.append(tool_call)
+
+        if tool_calls:
+            logger.debug(
+                f"parse_tools: successfully parsed {len(tool_calls)} tool call(s)"
+            )
+        else:
+            logger.debug("parse_tools: no tool calls extracted from text")
+
+        return tool_calls
 
     def _is_strict_format(self, text: str) -> bool:
         """Check if text follows strict tool call format."""
