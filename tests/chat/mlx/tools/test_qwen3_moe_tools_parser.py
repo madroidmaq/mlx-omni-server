@@ -315,6 +315,50 @@ class TestQwen3MoeToolParserJsonFormat(unittest.TestCase):
         self.assertEqual(result[0].name, "get_weather")
         self.assertEqual(result[1].name, "get_time")
 
+    def test_mixed_function_tags_and_json_keep_block_order(self):
+        text = (
+            '<tool_call><function>lookup</function>{"name":"Oslo"}</tool_call>'
+            "<tool_call><function=forecast><parameter=city>Oslo</parameter></function></tool_call>"
+            '<tool_call>{"name":"local_time","arguments":{"city":"Oslo"}}</tool_call>'
+            "<tool_call><function>today</function>{}</tool_call>"
+        )
+        calls = self.tools_parser.parse_tools(text)
+        self.assertIsNotNone(calls)
+        self.assertEqual(
+            [(call.name, call.arguments) for call in calls],
+            [
+                ("lookup", {"name": "Oslo"}),
+                ("forecast", {"city": "Oslo"}),
+                ("local_time", {"city": "Oslo"}),
+                ("today", {}),
+            ],
+        )
+
+    def test_malformed_tagged_json_does_not_fall_back_to_embedded_xml(self):
+        broken = (
+            "<tool_call><function>lookup</function>"
+            '{"note":"<function=literal></function>",</tool_call>'
+        )
+        valid = '<tool_call>{"name":"today","arguments":{}}</tool_call>'
+        self.assertIsNone(self.tools_parser.parse_tools(broken))
+        calls = self.tools_parser.parse_tools(valid + broken)
+        self.assertEqual([call.name for call in calls], ["today"])
+
+    def test_tagged_json_keeps_xml_calls_missing_the_opening_tag(self):
+        loose = (
+            "<function=forecast><parameter=city>Oslo</parameter></function></tool_call>"
+        )
+        tagged = "<tool_call><function>today</function>{}</tool_call>"
+        calls = self.tools_parser.parse_tools(loose + tagged + loose)
+        self.assertEqual(
+            [(call.name, call.arguments) for call in calls],
+            [
+                ("forecast", {"city": "Oslo"}),
+                ("today", {}),
+                ("forecast", {"city": "Oslo"}),
+            ],
+        )
+
     def test_qwen3_moe_json_fallback_to_xml(self):
         # XML format should still work when JSON parsing returns None
         text = """<tool_call>

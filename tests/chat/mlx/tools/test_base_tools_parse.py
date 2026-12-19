@@ -63,6 +63,30 @@ This JSON represents a function call to `get_current_weather` with the location 
         self.assertEqual(tools[0].arguments["path"], "w/test.file")
         self.assertEqual(tools[0].arguments["meta"]["a"]["b"]["c"]["d"], 1)
 
+    def test_function_tag_with_bare_json_arguments(self):
+        text = (
+            "Checking the forecast.\n<tool_call>\n<function> get_weather </function>\n"
+            '{"city":"東京","options":{"days":[1,2],"label":"a } b"}}\n</tool_call>'
+        )
+        calls = extract_tools(text)
+        self.assertIsNotNone(calls)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "get_weather")
+        self.assertEqual(
+            calls[0].arguments,
+            {"city": "東京", "options": {"days": [1, 2], "label": "a } b"}},
+        )
+
+    def test_function_tag_requires_a_name_and_one_complete_object(self):
+        for body in (
+            "<function> </function>{}",
+            '<function>lookup</function>[{"name":"not_a_call"}]',
+            '<function>lookup</function>{"city":',
+            "<function>lookup</function>{}{}",
+        ):
+            with self.subTest(body=body):
+                self.assertIsNone(extract_tools(f"<tool_call>{body}</tool_call>"))
+
     def test_decode_arguments_null(self):
         # "arguments": null should be treated as empty args, not a parse failure
         text = '<tool_call>\n{"name": "list_files", "arguments": null}\n</tool_call>'
